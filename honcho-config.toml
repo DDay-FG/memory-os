@@ -1,0 +1,99 @@
+# Honcho config for local Memory OS sidecar (Ollama on the host).
+# Swap any model_config to a cloud provider by editing transport/model and
+# setting an API key in your environment; see Honcho docs for all options.
+
+[app]
+LOG_LEVEL = "INFO"
+EMBED_MESSAGES = true
+NAMESPACE = "honcho"
+
+[auth]
+USE_AUTH = true
+
+[llm]
+# Dummy key: ollama's OpenAI-compatible endpoint ignores it, but the openai
+# transport requires a value.
+OPENAI_API_KEY = "ollama-local"
+
+[embedding]
+# nomic-embed-text via ollama = 768 dims (set before first migration).
+VECTOR_DIMENSIONS = 768
+MAX_INPUT_TOKENS = 8192
+
+[embedding.model_config]
+transport = "openai"
+model = "nomic-embed-text"
+
+[embedding.model_config.overrides]
+base_url = "http://host.docker.internal:11434/v1"
+
+[deriver]
+ENABLED = true
+WORKERS = 1
+
+[deriver.model_config]
+transport = "openai"
+model = "gemma3:12b"
+
+[deriver.model_config.overrides]
+base_url = "http://host.docker.internal:11434/v1"
+
+[dialectic]
+MAX_OUTPUT_TOKENS = 4096
+
+[dialectic.levels.minimal.model_config]
+transport = "openai"
+model = "gemma3:12b"
+[dialectic.levels.minimal.model_config.overrides]
+base_url = "http://host.docker.internal:11434/v1"
+
+[dialectic.levels.low.model_config]
+transport = "openai"
+model = "gemma3:12b"
+[dialectic.levels.low.model_config.overrides]
+base_url = "http://host.docker.internal:11434/v1"
+
+[dialectic.levels.medium.model_config]
+transport = "openai"
+model = "gemma3:12b"
+[dialectic.levels.medium.model_config.overrides]
+base_url = "http://host.docker.internal:11434/v1"
+
+[dialectic.levels.high.model_config]
+transport = "openai"
+model = "gemma3:12b"
+[dialectic.levels.high.model_config.overrides]
+base_url = "http://host.docker.internal:11434/v1"
+
+[dialectic.levels.max.model_config]
+transport = "openai"
+model = "gemma3:12b"
+[dialectic.levels.max.model_config.overrides]
+base_url = "http://host.docker.internal:11434/v1"
+
+[summary.model_config]
+transport = "openai"
+model = "gemma3:12b"
+[summary.model_config.overrides]
+base_url = "http://host.docker.internal:11434/v1"
+
+[dream.deduction_model_config]
+transport = "openai"
+model = "gemma3:12b"
+[dream.deduction_model_config.overrides]
+base_url = "http://host.docker.internal:11434/v1"
+
+[dream.induction_model_config]
+transport = "openai"
+model = "gemma3:12b"
+[dream.induction_model_config.overrides]
+base_url = "http://host.docker.internal:11434/v1"
+
+[peer_card]
+ENABLED = true
+
+[telemetry]
+ENABLED = false
+
+[metrics]
+ENABLED = false

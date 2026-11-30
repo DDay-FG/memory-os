@@ -1,0 +1,129 @@
+# Memory OS local sidecars: Hindsight + Honcho
+#
+#   docker compose up -d          # start everything
+#   docker compose ps             # check health
+#   docker compose down           # stop (volumes persist)
+#
+# Contract:
+# - Hindsight receives curated, approved derived memories only. Honcho may
+#   receive direct first-party agent turns, never secrets, raw tool output,
+#   attachments, or assistant text labeled as user voice. Neither is authority
+#   over source files or allowed to block an agent turn.
+# - All ports bind to 127.0.0.1 by default. Place an authenticated private
+#   tunnel in front before exposing services across hosts.
+
+services:
+  hindsight:
+    image: ghcr.io/vectorize-io/hindsight:latest
+    container_name: hindsight
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8888:8888"   # REST API + MCP (http://localhost:8888/mcp/)
+      - "127.0.0.1:9999:9999"   # dashboard
+    environment:
+      - HINDSIGHT_API_LLM_PROVIDER=ollama
+      - HINDSIGHT_API_LLM_MODEL=gemma3:12b
+      - HINDSIGHT_API_LLM_BASE_URL=http://host.docker.internal:11434/v1
+    volumes:
+      - hindsight-data:/home/hindsight/.pg0
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  honcho-api:
+    build:
+      context: ./vendor/honcho
+      dockerfile: Dockerfile
+    container_name: honcho-api
+    entrypoint: ["sh", "docker/entrypoint.sh"]
+    depends_on:
+      honcho-db:
+        condition: service_healthy
+      honcho-redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/app/.venv/bin/python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2).read()",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    environment:
+      - DB_CONNECTION_URI=postgresql+psycopg://postgres:postgres@honcho-db:5432/postgres
+      - CACHE_URL=redis://honcho-redis:6379/0?suppress=true
+      - CACHE_ENABLED=true
+    volumes:
+      - ./honcho-config.toml:/app/config.toml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  honcho-deriver:
+    build:
+      context: ./vendor/honcho
+      dockerfile: Dockerfile
+    container_name: honcho-deriver
+    entrypoint: ["/app/.venv/bin/python", "-m", "src.deriver"]
+    depends_on:
+      honcho-api:
+        condition: service_healthy
+      honcho-db:
+        condition: service_healthy
+      honcho-redis:
+        condition: service_healthy
+    environment:
+      - DB_CONNECTION_URI=postgresql+psycopg://postgres:postgres@honcho-db:5432/postgres
+      - CACHE_URL=redis://honcho-redis:6379/0?suppress=true
+      - CACHE_ENABLED=true
+    volumes:
+      - ./honcho-config.toml:/app/config.toml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  honcho-db:
+    image: pgvector/pgvector:pg15
+    container_name: honcho-db
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5433:5432"
+    command: ["postgres", "-c", "max_connections=200"]
+    environment:
+      - POSTGRES_DB=postgres
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_HOST_AUTH_METHOD=trust
+      - PGDATA=/var/lib/postgresql/data/pgdata
+    volumes:
+      - ./vendor/honcho/database/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - honcho-pgdata:/var/lib/postgresql/data/
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  honcho-redis:
+    image: redis:8.2
+    container_name: honcho-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - honcho-redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  hindsight-data:
+  honcho-pgdata:
+  honcho-redis-data:

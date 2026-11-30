@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=75,<82"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "memory-os"
+version = "0.1.0"
+description = "Local privacy-preserving memory gateway, encrypted journal, and MCP recall primitives for coding agents"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+  "cryptography>=44,<50",
+  "httpx>=0.28,<1",
+  "mcp>=1.10,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "ruff>=0.8",
+]
+
+[tool.setuptools.packages.find]
+include = ["memoryOs*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff.lint]
+ignore = ["N999"]

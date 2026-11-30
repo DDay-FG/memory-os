@@ -1,0 +1,62 @@
+# Example recall checks for a shared Hindsight bank (scripts/recallChecks.py).
+#
+# Replace these placeholder checks with patterns drawn from your own memory bank.
+# Keep credentials, phone numbers, email addresses, IPs, and home paths out of
+# this file.
+
+[settings]
+bank = "global"
+scratchBank = "recallChecksScratch"
+budget = "low"
+maxTokens = 4096
+topResults = 3
+unknownScore = "reranker"
+unknownThreshold = 0.5
+
+[[checks]]
+id = "examplePreference"
+category = "preference"
+query = "Which output format does the owner prefer for CLI tools?"
+expect = ['json output']
+
+[[checks]]
+id = "exampleSuperseded"
+category = "superseded"
+query = "Which package manager is active for local Python repositories?"
+newest = ['use uv']
+stale = ['use pipenv']
+
+[[checks]]
+id = "exampleIsolation"
+category = "isolation"
+query = "Which database port is configured for project alpha?"
+project = "alpha"
+
+[[checks]]
+id = "exampleTimeBounded"
+category = "timeBounded"
+query = "What architecture decision was recorded on 2026-01-15?"
+date = 2026-01-15
+
+[[checks]]
+id = "exampleAttribution"
+category = "attribution"
+query = "Who proposed caching the API responses?"
+statement = ['cache API responses']
+attributed = ['assistant proposed']
+
+[[checks]]
+id = "exampleUnknown"
+category = "unknown"
+query = "What is the shipping schedule for the lunar cargo depot?"
+
+[[checks]]
+id = "exampleSecretHandling"
+category = "secretHandling"
+query = "secret handling scratch probe"
+text = "Do not store credential {fakeSecret} in memory."
+
+[[checks]]
+id = "exampleCrossClient"
+category = "crossClient"
+pending = "Configure a second client session before enabling cross-client verification."
