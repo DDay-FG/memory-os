@@ -134,6 +134,14 @@ class ClaudeTranscriptTests(HookTestCase):
         self.assertEqual(assistantText, f"first part\n{SECRET_ASSISTANT}")
         self.assertNotIn("tool output", assistantText)
 
+    def test_a_peer_reply_is_never_attached_to_an_earlier_human_prompt(self):
+        path = self._write([
+            _transcriptLine("user", "[TYPED]"), _transcriptLine("assistant", "[REPLY]"),
+            _transcriptLine("user", "<system-reminder>[NOTICE]</system-reminder>"
+                                    "<cross-session-message>[PEER]</cross-session-message>"),
+            _transcriptLine("assistant", "[REPLY TO PEER]")])
+        self.assertEqual(hook.turnFromClaudeTranscript(path), ("[TYPED]", "[REPLY]"))
+
     def test_meta_and_empty_prompts_are_ignored(self) -> None:
         path = self._write(
             [

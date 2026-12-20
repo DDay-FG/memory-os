@@ -35,10 +35,9 @@ from pathlib import Path
 from typing import Any, Final
 from urllib.parse import quote
 
-from memoryOs.timerCapture import MAX_PAYLOAD_BYTES, loadConfig
+from memoryOs.timerCapture import MAX_PAYLOAD_BYTES, ROLE_NAMES, loadConfig
 
 SCRATCH_BANK: Final = "recallChecksScratch"
-ROLES: Final = frozenset({"user", "assistant"})
 TAG_FORM: Final = re.compile(r"[a-z]+:[A-Za-z0-9._-]+")
 # Text that a reader must remove or rewrite before it sends a turn.
 RAW_MARKERS: Final = ("<system-reminder>", "<pasted_content", "</pasted_content")
@@ -126,10 +125,12 @@ def checkPayloads(
             if isinstance(turns, list) and turns
             else [None]
         )
+        ordered = [stamp for stamp, turn in zip(times, turns or [])
+                   if turn.get("role") != "agentSummary"]
         if (
             None in times
-            or times != sorted(times)  # type: ignore[type-var]
-            or any(t.get("role") not in ROLES for t in turns)
+            or ordered != sorted(ordered)  # type: ignore[type-var]
+            or any(t.get("role") not in ROLE_NAMES for t in turns)
             or any(
                 not isinstance(t.get("text"), str) or not t["text"].strip()
                 for t in turns
@@ -139,7 +140,7 @@ def checkPayloads(
     yield (
         not badTurns,
         "P4",
-        "each turn has role user or assistant, a time with an offset in order, and text"
+        "each turn has a recognized role, offset time, and text; non-summary times are in order"
         if not badTurns
         else f"wrong turns in payloads {badTurns}",
     )

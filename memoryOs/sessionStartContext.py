@@ -36,10 +36,10 @@ One call does these steps:
 
 The text starts with two lines: the source and the time of the last refresh,
 then a statement that newer instructions from the user or from project files
-take precedence. The summary follows between two marker lines, and the last
-line names the ``recall`` tool and its fastest budget. The summary is data
-from a server. Control characters are removed from it and nothing else is
-changed.
+take precedence. The summary follows between two marker lines. After it, one
+line names the ``recall`` tool and the arguments of a first call, and one line
+names the correction command. The summary is data from a server. Control
+characters are removed from it and nothing else is changed.
 
 The command has ``TIME_BUDGET_SECONDS`` for all of its work. On a failure
 (time used up, key refused, server down, reply in another shape) it prints
@@ -94,6 +94,13 @@ _HEADER: Final = (
 # The ``recall`` tool of the Hindsight MCP server has the default budget
 # "high". Measured on 2026-11-15 against the memory host: "low" 3.0 s and
 # 24,000 characters, "mid" 7.6 s, "high" 19.8 s and 59,000 characters.
+# A fact does not say who made a statement. With ``include_chunks`` the reply
+# also holds the excerpts of conversation that the facts came from. Measured
+# on 2026-12-05 with six questions at budget "low" and ``max_tokens`` 800:
+# the excerpts (``max_chunk_tokens`` 1500) added 6,800 bytes to a reply of
+# 9,400 bytes and no measurable time. Experience facts are reports of agent
+# activity. They crowd the results of other questions, and the type filter of
+# the first call leaves them out.
 # Recall ranks by text match. An outdated decision stays in the bank and keeps
 # its rank until `scripts/correctDecision.py` marks its facts invalid. The
 # footer says "offer": the command writes to the memory bank, and the header
@@ -105,9 +112,12 @@ _CORRECT_COMMAND: Final = (
 _FOOTER: Final = (
     "\n--- end of stored summary ---\n"
     "For a specific question about earlier sessions, the same memory service "
-    'has a `recall` tool (MCP). Its `budget` argument set to "low" gives the '
-    'fastest answer, and `types` set to ["world", "observation"] leaves out '
-    "reports of assistant activity.\n"
+    'has a `recall` tool (MCP). First call: `budget` "low", `max_tokens` 800, '
+    '`types` ["world", "observation"], `include_chunks` true, '
+    "`max_chunk_tokens` 1500. The chunks are excerpts of the conversation: "
+    "they show who said what. For a question about what agents did, built, or "
+    'decided in earlier work, add "experience" to `types`. Raise the budget '
+    "or drop the type filter only when the answer is missing.\n"
     "When the user replaces or resolves an earlier decision, offer to correct "
     f"the stored memory: `{_CORRECT_COMMAND} --help` gives the procedure."
 )
@@ -317,7 +327,8 @@ def buildContext(summary: str, refreshedAt: datetime) -> str:
     header = _HEADER.format(refreshedAt=refreshedAt)
     room = MAX_CONTEXT_CHARACTERS - len(header) - len(_FOOTER)
     if len(body) > room:
-        kept = body[: room - len(_CUT_NOTE)]
+        # With less room than the note needs, no part of the summary stays.
+        kept = body[: max(room - len(_CUT_NOTE), 0)]
         lineEnd = kept.rfind("\n")
         body = (kept[:lineEnd] if lineEnd > 0 else kept).rstrip() + _CUT_NOTE
     return header + body + _FOOTER

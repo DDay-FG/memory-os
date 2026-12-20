@@ -22,6 +22,8 @@ from unittest import mock
 
 from memoryOs.timerCapture import (
     PASTED_LABEL,
+    PROGRAM_NOTE,
+    SUMMARY_NOTE,
     CaptureConfig,
     DryRunSender,
     HindsightSender,
@@ -451,6 +453,45 @@ class _Workspace:
 
 
 class ExtractionTests(unittest.TestCase):
+    def test_forwarded_peer_banner_drops_the_program_footer(self):
+        text = ("Another Claude session sent a message:\n"
+                "<teammate-message from='peer'>[PEER]</teammate-message>\nThis came from another Claude session")
+        self.assertIsNone(extractTurn(_userString(1, text)))
+
+    def test_standalone_teammate_block_is_dropped(self):
+        self.assertIsNone(extractTurn(_userString(1, "<teammate-message id='x'>[PEER]</teammate-message>")))
+
+    def test_human_origin_does_not_make_a_cross_session_message_typed(self):
+        self.assertIsNone(extractTurn(_humanPrompt(1, "<cross-session-message>[PEER]</cross-session-message>")))
+
+    def test_typed_words_surrounding_a_peer_block_stay(self):
+        self.assertEqual(extractTurn(_humanPrompt(1, "Before<cross-session-message>[PEER]</cross-session-message> after")),
+                         ("user", "Before after"))
+
+    def test_typing_the_wrapper_name_keeps_the_sentence(self):
+        text = "Explain the words teammate-message and cross-session-message."
+        self.assertEqual(extractTurn(_humanPrompt(1, text)), ("user", text))
+
+    def test_recorded_row_without_the_banner_is_dropped(self):
+        self.assertIsNone(extractTurn(_userString(1, "[RECORDED DELIVERY]", rowSource="recorded")))
+
+    def test_recorded_row_that_the_client_marks_as_typed_is_kept(self):
+        typed = _humanPrompt(1, "[TYPED]") | {"rowSource": "recorded"}
+        self.assertEqual(extractTurn(typed), ("user", "[TYPED]"))
+        peer = _humanPrompt(2, "<teammate-message>[PEER]</teammate-message>") | {"rowSource": "recorded"}
+        self.assertIsNone(extractTurn(peer))
+
+    def test_unknown_turn_origin_is_counted_and_has_an_unverified_author(self):
+        workspace = _Workspace(self)
+        _write(workspace.sessionFile(), [
+            _userString(1, "[PROMPT]", turnOrigin="newSource"),
+            _humanPrompt(2, "[TYPED]") | {"turnOrigin": "newSource"}])
+        self.assertEqual(workspace.run()["unknownTurnOrigins"], {"newSource": 1})
+        prompt, typed = workspace.sender.payloads[0]["turns"]
+        self.assertEqual(prompt["role"], "headlessPrompt")
+        self.assertIn("the user may have written it", prompt["text"])
+        self.assertEqual(typed["role"], "user")
+
     def test_typed_prompt_and_assistant_reply_are_kept(self) -> None:
         self.assertEqual(
             extractTurn(_humanPrompt(1)), ("user", "[PLACEHOLDER USER PROMPT 1]")
@@ -490,13 +531,61 @@ class ExtractionTests(unittest.TestCase):
             "queued peer message": _queued(
                 12, _AGENT_MESSAGE, {"kind": "peer"}, isMeta=True
             ),
-            "compaction summary": _userString(
-                13, "[PLACEHOLDER COMPACTION SUMMARY]", isCompactSummary=True
-            ),
         }
         for label, record in injected.items():
             with self.subTest(label):
                 self.assertIsNone(extractTurn(record))
+
+    def test_program_and_human_submissions_in_one_transcript(self) -> None:
+        workspace = _Workspace(self)
+        prompt = "[PLACEHOLDER PROMPT]"
+        brief = "dgm\n\nYou were started by another agent through teamup.\n" + prompt
+        records = [
+            _userString(1, brief, entrypoint="sdk-cli"),
+            _humanPrompt(2, prompt) | {"entrypoint": "sdk-cli", "promptSource": "sdk"},
+            _userString(3, prompt, entrypoint="sdk-ts"),
+            _userString(4, prompt, entrypoint="claude-desktop", turnOrigin="host_synthetic"),
+            _userString(5, prompt, entrypoint="claude-desktop", turnOrigin="sdk"),
+            _userString(6, prompt, entrypoint="claude-desktop", promptSource="sdk"),
+        ]
+        _write(workspace.sessionFile(), records)
+        workspace.run()
+        turns = workspace.sender.payloads[0]["turns"]
+        self.assertEqual([t["role"] for t in turns], [
+            "agentBrief", "user", "headlessPrompt", "headlessPrompt", "headlessPrompt", "user"])
+        self.assertEqual(turns[0]["text"], PROGRAM_NOTE +
+                         "\n> dgm\n\n> You were started by another agent through teamup.\n> " + prompt)
+        self.assertEqual(turns[1]["text"], prompt)
+
+    def test_compaction_note_is_redacted_private_and_written_once(self) -> None:
+        workspace = _Workspace(self)
+        record = _userString(1, "SSN 123-45-6789", isCompactSummary=True, isMeta=True)
+        record["timestamp"] = "2026-01-01T23:01:02-07:00"
+        _write(workspace.sessionFile(), [record])
+        directory = workspace.root / "notes"
+        config = workspace.config(handoffNotesDir=directory)
+        result = workspace.run(config=config)
+        self.assertEqual(result["handoffNoteFailures"], 0)
+        turn = workspace.sender.payloads[0]["turns"][0]
+        self.assertEqual(turn["role"], "agentSummary")
+        self.assertTrue(turn["text"].startswith(SUMMARY_NOTE))
+        path = directory / "2026-01-02" / f"{_SESSION_A}-060102.md"
+        self.assertEqual(path.read_text(), turn["text"] + "\n")
+        self.assertNotIn("123-45-6789", path.read_text())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        inode = path.stat().st_ino
+        self.assertEqual(workspace.run(config=config)["turnsSent"], 0)
+        # A second sender has an independent cursor and sees the same summary.
+        self.assertEqual(workspace.run(config=workspace.config(
+            sender="hindsight", handoffNotesDir=directory))["handoffNoteFailures"], 0)
+        self.assertEqual(path.stat().st_ino, inode)
+
+    def test_handoff_note_failure_allows_capture(self) -> None:
+        workspace = _Workspace(self)
+        _write(workspace.sessionFile(), [_userString(1, "[SUMMARY]", isCompactSummary=True)])
+        result = workspace.run(config=workspace.config(handoffNotesDir=workspace.sessionFile()))
+        self.assertEqual((result["handoffNoteFailures"], result["failures"], result["turnsSent"]),
+                         (1, 0, 1))
 
     def test_sidechain_records_are_dropped(self) -> None:
         self.assertIsNone(extractTurn(_humanPrompt(1, sidechain=True)))
@@ -886,6 +975,16 @@ class ProjectSlugTests(unittest.TestCase):
 
 
 class RunTests(unittest.TestCase):
+    def test_backward_reply_time_starts_a_batch_and_keeps_the_original_file_order(self):
+        workspace = _Workspace(self)
+        records = [_humanPrompt(4), _userString(1, "[SUMMARY]", isCompactSummary=True),
+                   _assistantText(2), _humanPrompt(5)]
+        _write(workspace.sessionFile(), records)
+        self.assertEqual(workspace.run()["turnsSent"], 4)
+        self.assertEqual([[t["timestamp"] for t in p["turns"]] for p in workspace.sender.payloads],
+                         [[r["timestamp"] for r in records[:2]], [r["timestamp"] for r in records[2:]]])
+        self.assertEqual(workspace.run()["turnsSent"], 0)
+
     def setUp(self) -> None:
         self.workspace = _Workspace(self)
 
@@ -1840,6 +1939,7 @@ class ConfigAndCliTests(unittest.TestCase):
         self.assertEqual(exitCode, 1)
         self.assertFalse((workspace.root / "outbox").exists())
         self.assertEqual(main(arguments, stdout=io.StringIO()), 0)
+
 
 
 if __name__ == "__main__":

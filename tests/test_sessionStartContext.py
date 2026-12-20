@@ -27,6 +27,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Self
+from unittest import mock
 
 from memoryOs import sessionStartContext
 from memoryOs.sessionStartContext import (
@@ -365,6 +366,41 @@ class HeaderTests(_HomeCase):
         self.assertIn("`recall`", context)
         self.assertGreater(context.index("`recall`"), context.index("LINE 3"))
 
+    def test_givesTheArgumentsOfTheFirstRecallAndWhenToChangeThem(self) -> None:
+        with self.stub(_model()):
+            _, stdout, _ = _run(self.home)
+        context = _context(stdout)
+        guidance = context[context.index("--- end of stored summary ---") :]
+        # A fact does not say who made the statement. The first call also asks
+        # for the excerpts of conversation that the facts came from.
+        self.assertIn(
+            'First call: `budget` "low", `max_tokens` 800, '
+            '`types` ["world", "observation"], `include_chunks` true, '
+            "`max_chunk_tokens` 1500.",
+            guidance,
+        )
+        self.assertIn(
+            "The chunks are excerpts of the conversation: they show who said what.",
+            guidance,
+        )
+        # The type filter leaves out the reports of agent activity.
+        self.assertIn(
+            "For a question about what agents did, built, or decided in earlier "
+            'work, add "experience" to `types`.',
+            guidance,
+        )
+        self.assertIn(
+            "Raise the budget or drop the type filter only when the answer is missing.",
+            guidance,
+        )
+
+    def test_textAroundTheSummarySaysAgentsAndNotAssistants(self) -> None:
+        with self.stub(_model()):
+            _, stdout, _ = _run(self.home)
+        frame = _context(stdout).replace(_PLACEHOLDER_SUMMARY, "")
+        self.assertIn("agents", frame)
+        self.assertNotIn("assistant", frame.lower())
+
     def test_tellsTheAgentToOfferACorrectionWhenADecisionChanges(self) -> None:
         with self.stub(_model()):
             _, stdout, _ = _run(self.home)
@@ -429,6 +465,26 @@ class SizeAndCleaningTests(_HomeCase):
         self.assertEqual(shown, lines[: len(shown)])
         self.assertGreater(len(shown), 100)
         self.assertIn("was cut", context[context.index(shown[-1]) :])
+
+    def test_frameWithLessRoomThanTheCutNoteKeepsNoPartOfTheSummary(self) -> None:
+        """A very long installation path leaves 20 characters for the summary.
+
+        The text then holds the header, the cut note, and the last lines, and
+        it is longer than the limit by less than the length of the note.
+        """
+        refreshedAt = datetime.fromisoformat(_REFRESHED_AT)
+        footer = sessionStartContext._FOOTER
+        overhead = len(sessionStartContext.buildContext("x", refreshedAt)) - 1
+        longFooter = footer + " " * (MAX_CONTEXT_CHARACTERS - overhead - 20)
+        summary = "\n".join(["- [PLACEHOLDER SUMMARY LINE]"] * 2000)
+        with mock.patch.object(sessionStartContext, "_FOOTER", longFooter):
+            context = sessionStartContext.buildContext(summary, refreshedAt)
+        self.assertNotIn("SUMMARY LINE", context)
+        self.assertIn("was cut", context)
+        self.assertTrue(context.endswith(longFooter))
+        self.assertLess(
+            len(context), MAX_CONTEXT_CHARACTERS + len(sessionStartContext._CUT_NOTE)
+        )
 
     def test_digitsOnALineAboutAPhoneNumberAreHidden(self) -> None:
         # The summary model sometimes writes a part of a phone number although

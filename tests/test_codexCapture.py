@@ -371,3 +371,45 @@ def test_unmatched_paste_markers_do_not_violate_payload_contract(capture, role):
 def test_malformed_paste_span_falls_back_without_crashing(capture):
     elements = [{"byte_range": None, "placeholder": "[Pasted Content 2 chars]"}]
     assert "Paste provenance unavailable" in capture.extractTurn(message(2, "example", elements=elements))[1]
+
+@pytest.mark.parametrize("metadata", [{"source": "exec"}, {"originator": "codex_exec"}])
+def test_exec_labels_every_new_submission(capture, config, metadata):
+    path = transcript(config, **metadata)
+    run(capture, config)
+    append(path, message(2, "dgm\n\nYou were started by another agent through teamup."),
+           message(3, "[SECOND PROMPT]"), message(4, "[REPLY]", "assistant"))
+    assert run(capture, config)["turnsSent"] == 3
+    payload, = payloads(config)
+    assert [t["role"] for t in payload["turns"]] == ["agentBrief", "headlessPrompt", "assistant"]
+    assert all(ok for ok, _, _ in checkPayloads([json.dumps(payload)], "codex", []))
+
+def test_retry_relabels_exec_payload_saved_by_older_reader(capture, config):
+    path = transcript(config, source="exec")
+    run(capture, config)
+    append(path, message(2, "[PROGRAM PROMPT]"))
+
+    class Offline:
+        def send(self, payload):
+            raise SendError("offline")
+
+    assert run(capture, config, sender=Offline())["failures"] == 1
+    statePath = config.stateDirectory / "cursors-dryRun.json"
+    state = json.loads(statePath.read_text())
+    turn = state["files"][str(path.resolve())]["pending"]["payloads"][0]["turns"][0]
+    turn.update(role="user", text="[PROGRAM PROMPT]")
+    statePath.write_text(json.dumps(state))
+
+    assert run(capture, config)["turnsSent"] == 1
+    payload, = payloads(config)
+    assert payload["documentId"] == "session-a:item-2"
+    assert payload["turns"][0]["role"] == "headlessPrompt"
+    assert "only as something this prompt said" in payload["turns"][0]["text"]
+
+@pytest.mark.parametrize("originator", ["acpx", "Claude Code", "hermes", "another-caller"])
+def test_program_originator_on_an_ide_connection_is_headless(capture, config, originator):
+    path = transcript(config, source="vscode", originator=originator)
+    run(capture, config)
+    append(path, message(2, "[COMMAND]"))
+    assert run(capture, config)["turnsSent"] == 1
+    turn, = payloads(config)[0]["turns"]
+    assert turn["role"] == "headlessPrompt" and "the user may have written it" in turn["text"]

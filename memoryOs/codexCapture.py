@@ -31,11 +31,13 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from itertools import groupby
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, BinaryIO, TextIO
 
 from .timerCapture import (
+    HEADLESS_NOTE,
     MAX_PAYLOAD_BYTES,
     PASTED_LABEL,
+    PROGRAM_NOTE,
     CaptureBusyError,
     CaptureConfig,
     Sender,
@@ -50,9 +52,11 @@ from .timerCapture import (
     _Turn,
     _utcNow,
     _writeJson,
+    labelSource,
     loadConfig,
     machineName,
-    redactText,
+    programRole,
+    redactTurn,
     stripInjected,
 )
 
@@ -106,7 +110,13 @@ def _userText(block: Mapping[str, Any]) -> str:
     return "".join(pieces)
 
 
-def extractTurn(record: Mapping[str, Any]) -> tuple[str, str] | None:
+def isExec(metadata: Mapping[str, Any]) -> bool:
+    originator = metadata.get("originator")
+    return (metadata.get("source") == "exec" or
+            bool(originator) and originator not in ("codex-tui", "Codex Desktop", "codex_work_desktop"))
+
+
+def extractTurn(record: Mapping[str, Any], *, headless: bool = False) -> tuple[str, str] | None:
     """Keep only completed user submissions and visible assistant messages."""
     payload = record.get("payload")
     if (record.get("type") != "event_msg" or not isinstance(payload, dict)
@@ -140,7 +150,14 @@ def extractTurn(record: Mapping[str, Any]) -> tuple[str, str] | None:
                 .replace("<system-reminder>", "&lt;system-reminder&gt;"))
         if text:
             parts.append(text)
-    return ("user" if user else "assistant", "\n".join(parts)) if parts else None
+    if not parts:
+        return None
+    text = "\n".join(parts)
+    if user and headless:
+        original = "\n".join(block["text"] for block in content if isinstance(block, dict)
+                             and block.get("type") == "text" and isinstance(block.get("text"), str))
+        return programRole(stripInjected(original)), text
+    return ("user" if user else "assistant", text)
 
 
 def _time(value: object) -> datetime | None:
@@ -163,7 +180,10 @@ def loadCodexConfig(path: Path | None, *, home: Path | None = None) -> CaptureCo
 
 def _metadata(path: Path) -> dict[str, Any]:
     with path.open("rb") as handle:
-        line = handle.readline()
+        return _parseMetadata(handle.readline())
+
+
+def _parseMetadata(line: bytes) -> dict[str, Any]:
     record = json.loads(line)
     data = record.get("payload") if isinstance(record, dict) else None
     if (not isinstance(record, dict) or record.get("type") != "session_meta" or not isinstance(data, dict)
@@ -199,53 +219,59 @@ def _matches(path: Path, cursor: Mapping[str, Any]) -> bool:
     }
 
 
-def _readNew(path: Path, cursor: Mapping[str, Any], sessionId: str) -> tuple[list[_Turn], dict[str, Any]]:
+def _readRecords(handle: BinaryIO, cursor: Mapping[str, Any], sessionId: str,
+                 *, headless: bool) -> tuple[list[_Turn], dict[str, Any]]:
     position = cursor["offset"]
     cwd, lastTimestamp = cursor["cwd"], cursor["lastTimestamp"]
     seen = set(cursor["sentIds"])
     turns = []
     skipPartial = cursor["skipPartial"]
-    with path.open("rb") as handle:
-        handle.seek(position)
-        for raw in handle:
-            if not raw.endswith(b"\n"):
-                break
-            position += len(raw)
-            if skipPartial:
-                skipPartial = False
-                continue
-            try:
-                record = json.loads(raw)
-            except ValueError:
-                continue
-            if not isinstance(record, dict):
-                continue
-            payload = record.get("payload")
-            if record.get("type") == "turn_context" and isinstance(payload, dict):
-                if isinstance(payload.get("cwd"), str) and payload["cwd"]:
-                    cwd = payload["cwd"]
-                continue
-            extracted = extractTurn(record)
-            if extracted is None:
-                continue
-            itemId = payload["item"].get("id")
-            timestamp = record.get("timestamp")
-            parsed = _time(timestamp)
-            started = payload.get("started_at_ms")
-            if isinstance(started, (int, float)) and started / 1000 < _time(cursor["captureAfter"]).timestamp():
-                continue
-            if (not isinstance(itemId, str) or not itemId or itemId in seen or parsed is None
-                    or parsed < _time(cursor["captureAfter"])
-                    or (lastTimestamp and parsed < _time(lastTimestamp))):
-                continue
-            text, redactions = redactText(extracted[1])
-            turns.append(_Turn(itemId, sessionId, cwd, extracted[0], timestamp, text,
-                               redactions, _LineMark(position, len(raw), hashlib.sha256(raw).hexdigest())))
-            seen.add(itemId)
-            lastTimestamp = timestamp
-    return turns, {**_mark(path, position), "skipPartial": skipPartial,
+    for raw in handle:
+        if not raw.endswith(b"\n"):
+            break
+        position += len(raw)
+        if skipPartial:
+            skipPartial = False
+            continue
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        payload = record.get("payload")
+        if record.get("type") == "turn_context" and isinstance(payload, dict):
+            if isinstance(payload.get("cwd"), str) and payload["cwd"]:
+                cwd = payload["cwd"]
+            continue
+        extracted = extractTurn(record, headless=headless)
+        if extracted is None:
+            continue
+        itemId = payload["item"].get("id")
+        timestamp = record.get("timestamp")
+        parsed = _time(timestamp)
+        started = payload.get("started_at_ms")
+        if isinstance(started, (int, float)) and started / 1000 < _time(cursor["captureAfter"]).timestamp():
+            continue
+        if (not isinstance(itemId, str) or not itemId or itemId in seen or parsed is None
+                or parsed < _time(cursor["captureAfter"])
+                or (lastTimestamp and parsed < _time(lastTimestamp))):
+            continue
+        text, redactions = redactTurn(*extracted)
+        turns.append(_Turn(itemId, sessionId, cwd, extracted[0], timestamp, text,
+                           redactions, _LineMark(position, len(raw), hashlib.sha256(raw).hexdigest())))
+        seen.add(itemId)
+        lastTimestamp = timestamp
+    return turns, {"offset": position, "skipPartial": skipPartial,
                    "cwd": cwd, "sentIds": sorted(seen), "lastTimestamp": lastTimestamp,
                    "captureAfter": cursor["captureAfter"]}
+
+
+def _readNew(path: Path, cursor: Mapping[str, Any], sessionId: str, *, headless: bool = False) -> tuple[list[_Turn], dict[str, Any]]:
+    with path.open("rb") as handle:
+        handle.seek(cursor["offset"])
+        turns, final = _readRecords(handle, cursor, sessionId, headless=headless)
+    return turns, {**final, **_mark(path, final["offset"])}
 
 
 def _payloads(turns: Sequence[_Turn], machine: str, maxBytes: int) -> list[dict[str, Any]]:
@@ -287,12 +313,20 @@ def runCapture(
         # Persist initialization even when discovery finds no files.
         _writeJson(statePath, state)
 
-        def drain(cursor: dict[str, Any]) -> None:
+        def drain(cursor: dict[str, Any], headless: bool) -> None:
             pending = cursor.get("pending")
             if pending is None:
                 return
             while pending["next"] < len(pending["payloads"]):
                 payload = pending["payloads"][pending["next"]]
+                # Pending payloads saved by an older reader can still say "user".
+                if headless:
+                    for turn in payload["turns"]:
+                        if turn["role"] == "user":
+                            turn["role"] = programRole(turn["text"])
+                            turn["text"] = labelSource(turn["role"], turn["text"])
+                        elif turn["role"] == "headlessPrompt" and turn["text"].startswith(PROGRAM_NOTE + "\n"):
+                            turn["text"] = HEADLESS_NOTE + turn["text"][len(PROGRAM_NOTE):]
                 sender.send(payload)
                 pending["next"] += 1
                 _writeJson(statePath, state)
@@ -327,20 +361,20 @@ def runCapture(
                     cursor = {**_mark(path, 0), "skipPartial": False, "cwd": metadata["cwd"],
                               "sentIds": [], "lastTimestamp": None, "captureAfter": state["initializedAt"]}
                     state["files"][key] = cursor
-                drain(cursor)
+                drain(cursor, isExec(metadata))
                 if not _matches(path, cursor):
                     state["files"][key] = _baseline(path, metadata, now())
                     counts["filesBaselined"] += 1
                     _writeJson(statePath, state)
                     continue
-                turns, final = _readNew(path, cursor, metadata["id"])
+                turns, final = _readNew(path, cursor, metadata["id"], headless=isExec(metadata))
                 if any(len(t.text.encode()) > maxPayloadBytes for t in turns):
                     raise ValueError("a turn exceeds the payload byte cap")
                 counts["turnsRedacted"] += sum(bool(t.redactions) for t in turns)
                 cursor["pending"] = {"payloads": _payloads(turns, hostname or machineName(), maxPayloadBytes),
                                      "next": 0, "cursor": final}
                 _writeJson(statePath, state)
-                drain(cursor)
+                drain(cursor, isExec(metadata))
             except (OSError, ValueError, TypeError, SendError) as error:
                 _LOGGER.error("Codex capture failed (%s)", type(error).__name__)
                 counts["failures"] += 1

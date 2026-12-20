@@ -27,8 +27,10 @@ flowchart LR
 | `memoryOs/contentFilter.py` | Detects API tokens, private keys, bearer credentials, high-entropy secrets, and disallowed payloads before any persistence or backend call. |
 | `memoryOs/receiptStore.py` | SQLite WAL receipt ledger with content-free opaque keys (`turn:{sha256}`), stage leases, fencing tokens, and doctrine approval state transitions. |
 | `memoryOs/hindsightMcpBridge.py` | Standard-library stdio-to-Streamable-HTTP MCP bridge for Hindsight with per-request token loading and redirect rejection. |
-| `memoryOs/sessionStartContext.py` | SessionStart hook helper that injects a bounded memory summary without blocking agent startup. |
-| `memoryOs/*Capture.py` | Forward-only capture parsers (`timerCapture.py`, `codexCapture.py`, `antigravityCapture.py`, `grokCapture.py`, `grokBotCapture.py`) and encrypted retry spool (`captureSpool.py`). |
+| `memoryOs/sessionStartContext.py` | SessionStart hook helper that injects a bounded memory summary and conversation-excerpt recall instructions without blocking agent startup. |
+| `memoryOs/preCompactInstructions.py` | Zero-connection PreCompact hook command that emits topic-preserving compaction instructions so early session subjects survive context compaction. |
+| `memoryOs/*Capture.py` | Forward-only capture parsers (`timerCapture.py`, `codexCapture.py`, `antigravityCapture.py`, `grokCapture.py`, `grokBotCapture.py`) with prompt authorship filtering (separating human prompts from inter-agent messages) and an encrypted retry spool (`captureSpool.py`). |
+| `scripts/correctCaptureLabels.py` | Dry-run-by-default repair tool for relabeling captured documents after authorship-attribution fixes. |
 | `memoryOs/adjudication.py`, `memoryOs/training*.py` | Human adjudication, encrypted split export, model snapshot manifest hashing, and bounded MLX/CUDA write-policy training runners. |
 | `scripts/correctDecision.py` | Retains an owner correction into Hindsight, marks superseded memories cleanly, and triggers summary refresh. |
 | `scripts/memoryGateway.py`, `scripts/memoryGatewayMcp.py`, `scripts/honcho_mcp.py` | CLI coordinator, FastMCP stdio server, and local Honcho recall server. |

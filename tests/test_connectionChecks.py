@@ -112,6 +112,16 @@ class PayloadContractTests(unittest.TestCase):
             with self.subTest(turns=bad):
                 self.assertEqual(_failed([_payload(turns=bad)]), {"P4"})
 
+    def test_compaction_uses_its_original_time_in_file_order(self):
+        turns = [
+            {"role": "user", "timestamp": "2026-12-02T20:00:05Z", "text": "[PROMPT]"},
+            {"role": "agentSummary", "timestamp": "2026-12-01T13:12:05Z", "text": "[SUMMARY]"},
+            {"role": "assistant", "timestamp": "2026-12-02T20:00:10Z", "text": "[REPLY]"},
+        ]
+        self.assertEqual(_failed([_payload(turns=turns)]), set())
+        turns[1]["timestamp"] = "no time"
+        self.assertEqual(_failed([_payload(turns=turns)]), {"P4"})
+
     def test_rawReminderAndPasteTagsFailP5(self) -> None:
         for marker in ("<system-reminder>", '<pasted_content id="1">'):
             with self.subTest(marker=marker):

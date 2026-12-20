@@ -41,6 +41,10 @@ from pathlib import Path
 from typing import Final
 
 REPOSITORY: Final = Path(__file__).resolve().parents[1]
+if str(REPOSITORY) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY))
+from memoryOs.timerCapture import stripPeerPrompt
+
 GATEWAY_SCRIPT: Final = REPOSITORY / "scripts" / "memoryGateway.py"
 PYTHON: Final = REPOSITORY / ".venv" / "bin" / "python"
 MEMORY_OS_TRANSPORT: Final = "ssh"
@@ -197,8 +201,19 @@ def _claudeExchange(transcriptPath: Path) -> tuple[str, str, str | None] | None:
             text, hasToolResult = _textBlocks(message.get("content"))
             if entryType == "user" and hasToolResult:
                 continue
-            if entryType == "user" and entry.get("isMeta"):
-                continue
+            if entryType == "user":
+                origin = entry.get("origin")
+                peer = isinstance(origin, dict) and origin.get("kind") == "peer"
+                typed = isinstance(origin, dict) and origin.get("kind") == "human"
+                cleaned = stripPeerPrompt(
+                    text, recorded=entry.get("rowSource") == "recorded" and not typed)
+                if peer or (text.strip() and not cleaned.strip()):
+                    # The next reply answers this peer, not an earlier human prompt.
+                    entries.append(("peer", "", None))
+                    continue
+                if entry.get("isMeta"):
+                    continue
+                text = cleaned
             entries.append((entryType, text, _entryTimestamp(entry)))
     lastUser = None
     for index in range(len(entries) - 1, -1, -1):
@@ -207,11 +222,12 @@ def _claudeExchange(transcriptPath: Path) -> tuple[str, str, str | None] | None:
             break
     if lastUser is None:
         return None
-    answering = [
-        (text, answeredAt)
-        for kind, text, answeredAt in entries[lastUser + 1 :]
-        if kind == "assistant" and text.strip()
-    ]
+    answering = []
+    for kind, text, answeredAt in entries[lastUser + 1:]:
+        if kind == "peer":
+            break
+        if kind == "assistant" and text.strip():
+            answering.append((text, answeredAt))
     assistantText = "\n".join(text for text, _ in answering).strip()
     userText = entries[lastUser][1].strip()
     if not userText or not assistantText:
@@ -426,7 +442,8 @@ def _accepted(receipt: dict[str, object] | None) -> bool:
 def _spoolTurn(turn: dict[str, str]) -> None:
     try:
         spool = _openSpool()
-        spool.enqueue(turn)
+        if spool.enqueue(turn) is None:
+            return
         _log(
             "spooled",
             peer=turn["agentPeer"],

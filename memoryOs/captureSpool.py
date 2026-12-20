@@ -15,6 +15,7 @@ content-free.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -27,6 +28,7 @@ from memoryOs.encryptedJournal import (
     resolveJournalLocation,
 )
 from memoryOs.memoryGateway import CompletedTurn
+from memoryOs.timerCapture import stripPeerPrompt
 
 DEFAULT_REPLAY_LIMIT = 20
 DEFAULT_MAX_SPOOL_RECORDS = 10_000
@@ -48,6 +50,18 @@ class SpoolLocation:
 class SpoolEntry:
     recordId: str
     turn: dict[str, str]
+
+
+def _withoutPeerMessages(turn: dict[str, str]) -> dict[str, str] | None:
+    if turn.get("agentPeer") != "claude-code":
+        return turn
+    cleaned = stripPeerPrompt(turn["userText"])
+    if cleaned == turn["userText"]:
+        return turn
+    if not cleaned:
+        return None
+    digest = hashlib.sha256((cleaned + "\x1f" + turn["assistantText"]).encode()).hexdigest()
+    return {**turn, "userText": cleaned, "turnId": f"claude-code:{turn['sessionId']}:{digest[:24]}"}
 
 
 def spoolLocation(*, home: Path | None = None) -> SpoolLocation:
@@ -92,11 +106,14 @@ class CaptureSpool:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         directory.chmod(0o700)
 
-    def enqueue(self, turn: Mapping[str, object]) -> str:
+    def enqueue(self, turn: Mapping[str, object]) -> str | None:
         """Validate the turn the way the gateway does, then store it."""
         validated = CompletedTurn.fromMapping(turn)
+        cleaned = _withoutPeerMessages(asdict(validated))
+        if cleaned is None:
+            return None
         self._ensureDirectory()
-        return self._journal.append({"kind": _RECORD_KIND, "turn": asdict(validated)})
+        return self._journal.append({"kind": _RECORD_KIND, "turn": cleaned})
 
     def pending(self, *, limit: int | None = None) -> list[SpoolEntry]:
         """Live spooled turns in append order, oldest first."""
@@ -158,13 +175,17 @@ def replaySpool(
     replayed = 0
     alreadyHeld = 0
     for index, entry in enumerate(batch):
+        turn = _withoutPeerMessages(entry.turn)
+        if turn is None:
+            spool.remove(entry.recordId)
+            continue
         try:
-            receipt = deliver(entry.turn)
+            receipt = deliver(turn)
         except Exception:  # noqa: BLE001 - a failing host keeps the spool intact
             receipt = None
         status = receipt.get("status") if isinstance(receipt, Mapping) else None
         if status in RETRY_STATUSES:
-            if heldElsewhere is not None and _answersTrue(heldElsewhere, entry.turn):
+            if heldElsewhere is not None and _answersTrue(heldElsewhere, turn):
                 spool.remove(entry.recordId)
                 alreadyHeld += 1
                 continue

@@ -47,6 +47,27 @@ def _spool(root: Path):
 
 
 class SpoolStoreTests(unittest.TestCase):
+    def test_peer_messages_are_removed_at_enqueue_and_on_legacy_replay(self):
+        from memoryOs.captureSpool import replaySpool
+        with tempfile.TemporaryDirectory() as directory:
+            spool = _spool(Path(directory).resolve())
+            peer = _turn(1) | {"userText": "<cross-session-message>[PEER]</cross-session-message>"}
+            mixed = _turn(2) | {"userText": "[TYPED]<teammate-message>[PEER]</teammate-message>"}
+            self.assertIsNone(spool.enqueue(peer))
+            spool.enqueue(mixed)
+            clean, = spool.pending()
+            self.assertEqual(clean.turn["userText"], "[TYPED]")
+            spool.remove(clean.recordId)
+            for turn in (peer, mixed):
+                spool._journal.append({"kind": "capturedTurn", "turn": turn})
+            delivered = []
+            def send(turn):
+                delivered.append(turn)
+                return {"status": "stored"}
+            result = replaySpool(spool, send)
+            self.assertEqual(delivered, [clean.turn])
+            self.assertEqual((result["replayed"], result["remaining"]), (1, 0))
+
     def test_enqueue_pending_and_remove_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
